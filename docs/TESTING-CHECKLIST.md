@@ -244,7 +244,7 @@ No real customer charge during QA without owner approval.
 
 Do not modify the website from this repository; use this checklist against its build.
 
-- [ ] Website points to `https://infotrayserver.onrender.com` (or local API in dev).
+- [ ] Website points to `https://infotrayserver-1.onrender.com` (or local API in dev).
 - [ ] Pricing shows Free and Pro ₹499 lifetime; features match plan object.
 - [ ] Google sign-in succeeds; API error codes render friendly messages.
 - [ ] Session token persists appropriately and logout revokes it.
@@ -291,7 +291,7 @@ cloud sync and that no vault data is transmitted.
 
 ## 7. Deployment verification
 
-- [ ] `GET https://infotrayserver.onrender.com/api/health` → 200.
+- [ ] `GET https://infotrayserver-1.onrender.com/api/health` → 200.
 - [ ] Admin health with correct key → 200; wrong key → 401.
 - [ ] Atlas writes work from Render.
 - [ ] Unique indexes visible in Atlas.

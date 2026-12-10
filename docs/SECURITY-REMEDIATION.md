@@ -1,6 +1,6 @@
 # Security Remediation and Release Hardening — 2026-12-09
 
-Scope: Infotray backend (`infotrayserver.onrender.com`), website
+Scope: Infotray backend (`infotrayserver-1.onrender.com`), website
 (`infotray.aiplex.app`), and Chrome extension. Adapted from the Keypress security
 runbook. This document contains **no secret values**.
 
@@ -176,7 +176,7 @@ a value was displayed.
 ### 3.8 Extension and website
 
 - [ ] No server secret in extension/website source, bundle, config, storage, or logs.
-- [ ] Website API base URL points to `https://infotrayserver.onrender.com`; no HTTP.
+- [ ] Website API base URL points to `https://infotrayserver-1.onrender.com`; no HTTP.
 - [ ] Extension uses only its public Google client ID; vault stays local.
 - [ ] No remote code, eval, analytics, or unreviewed network calls added to extension
       without a privacy/security review.
@@ -192,13 +192,13 @@ a value was displayed.
 Use placeholders, not actual keys.
 
 ```powershell
-curl.exe -sS -o NUL -w "health=%{http_code}`n" https://infotrayserver.onrender.com/api/health
+curl.exe -sS -o NUL -w "health=%{http_code}`n" https://infotrayserver-1.onrender.com/api/health
 
-curl.exe -sS -o NUL -w "admin_no_key=%{http_code}`n" https://infotrayserver.onrender.com/api/admin/health
+curl.exe -sS -o NUL -w "admin_no_key=%{http_code}`n" https://infotrayserver-1.onrender.com/api/admin/health
 
-curl.exe -sS -o NUL -w "admin_bad_key=%{http_code}`n" -H "x-admin-key: wrong" https://infotrayserver.onrender.com/api/admin/health
+curl.exe -sS -o NUL -w "admin_bad_key=%{http_code}`n" -H "x-admin-key: wrong" https://infotrayserver-1.onrender.com/api/admin/health
 
-curl.exe -sS -o NUL -w "cors_bad=%{http_code}`n" -H "Origin: https://evil.example" https://infotrayserver.onrender.com/api/health
+curl.exe -sS -o NUL -w "cors_bad=%{http_code}`n" -H "Origin: https://evil.example" https://infotrayserver-1.onrender.com/api/health
 ```
 
 Expected: health `200`; admin without/bad key `401`; bad origin `403`.

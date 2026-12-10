@@ -2,7 +2,7 @@
 
 ## v1.0.0 — 2026-12-09
 
-Initial production backend for `infotrayserver.onrender.com`, built to the website
+Initial production backend for `infotrayserver-1.onrender.com`, built to the website
 API v1 contract. CommonJS, Express 5, Mongoose 9, MongoDB Atlas, Render root
 `app.js`.
 

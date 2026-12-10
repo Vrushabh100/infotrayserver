@@ -13,7 +13,7 @@
 
 ## What this service is
 
-- Express 5 + MongoDB Atlas API deployed at `https://infotrayserver.onrender.com`.
+- Express 5 + MongoDB Atlas API deployed at `https://infotrayserver-1.onrender.com`.
 - Google passwordless identity, 30-day bearer JWT, profile updates, account restrictions.
 - Free and Pro lifetime entitlements (INR 499). Pro is lifetime; `planExpiresAt` is null.
 - Personal referral codes (`INF-XXXXXX`) that record referrals without granting Pro.

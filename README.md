@@ -290,7 +290,7 @@ to `/api/auth/google/code` must match a URI registered for this client.
 1. Create a Razorpay account and complete activation/KYC for live payments.
 2. Generate a live key pair. Put the key ID and secret only in Render env.
 3. Set `PAYMENTS_MODE=live`, `PRO_PRICE_INR=499`, and redeploy.
-4. Add a webhook to `https://infotrayserver.onrender.com/api/payments/webhook`.
+4. Add a webhook to `https://infotrayserver-1.onrender.com/api/payments/webhook`.
 5. Subscribe to at least `payment.captured` and `payment.failed`; add refund events if
    refund handling is required.
 6. Set the webhook secret to `RAZORPAY_WEBHOOK_SECRET` and deploy. If it is empty,
