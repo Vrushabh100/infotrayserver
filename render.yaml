@@ -1,17 +1,17 @@
-# Render Blueprint for infotray-server.
+# Render Blueprint for infotrayserver.
 # Secrets are deliberately omitted (sync: false); set them in the Render dashboard.
 services:
   - type: web
-    name: infotray-server
+    name: infotrayserver
     runtime: node
     plan: starter
-    region: singapore
+    region: oregon
     branch: main
-    rootDir: server
+    rootDir: .
     buildCommand: npm install
     startCommand: node app.js
     healthCheckPath: /api/health
-    autoDeploy: false
+    autoDeploy: true
     envVars:
       - key: NODE_ENV
         value: production
