@@ -53,6 +53,7 @@ const Order = require('../src/models/Order');
 const Payment = require('../src/models/Payment');
 const AuditLog = require('../src/models/AuditLog');
 const Settings = require('../src/models/Settings');
+const BugReport = require('../src/models/BugReport');
 const razorpayService = require('../src/services/razorpayService');
 const googleAuthService = require('../src/services/googleAuthService');
 const tokenService = require('../src/services/tokenService');
@@ -67,6 +68,7 @@ const state = {
   userEmails: new Set(),
   orders: new Set(),
   referrals: new Set(),
+  bugReports: new Set(),
   settingsExisted: false,
   wiped: false,
 };
@@ -306,6 +308,9 @@ async function cleanup() {
 
       await Payment.deleteMany({ $or: [{ userId: { $in: userIds } }, { orderId: { $in: orderIds } }] });
       await Order.deleteMany({ $or: [{ userId: { $in: userIds } }, { orderId: { $in: orderIds } }] });
+      await BugReport.deleteMany({
+        $or: [{ userId: { $in: userIds } }, { _id: { $in: [...state.bugReports] } }],
+      });
       await ReferralCode.deleteMany({
         $or: [
           { _id: { $in: referralIds } },
@@ -381,6 +386,7 @@ before(async () => {
       ReferralCode.deleteMany({}),
       AuditLog.deleteMany({}),
       Settings.deleteMany({}),
+      BugReport.deleteMany({}),
       User.deleteMany({}),
     ]);
     state.wiped = true;
@@ -389,7 +395,15 @@ before(async () => {
   }
   state.settingsExisted = (await Settings.countDocuments({ key: 'global' })) > 0;
 
-  await Promise.all([User.init(), ReferralCode.init(), Order.init(), Payment.init(), Settings.init(), AuditLog.init()]);
+  await Promise.all([
+    User.init(),
+    ReferralCode.init(),
+    Order.init(),
+    Payment.init(),
+    Settings.init(),
+    AuditLog.init(),
+    BugReport.init(),
+  ]);
   console.log(`[qa] base ${baseUrl} db=${dbName} run=${runId} wiped=${state.wiped}`);
 });
 
@@ -455,6 +469,35 @@ test('CORS preflight succeeds for allowed origins and fails for unknown origins'
     headers: { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'PATCH' },
   });
   expectStatus(blocked, 403, 'blocked preflight');
+});
+
+test('CORS accepts installed Chrome extension origins and rejects malformed ones', async () => {
+  const extensionOrigin = `chrome-extension://${'a'.repeat(32)}`;
+  assert.equal(env.allowExtensionOrigins, true, 'extension origins must be enabled by default');
+
+  const allowed = await request('GET', '/health', { headers: { Origin: extensionOrigin } });
+  expectStatus(allowed, 200, 'extension origin CORS');
+  assert.equal(allowed.headers.get('access-control-allow-origin'), extensionOrigin);
+  assert.notEqual(allowed.headers.get('access-control-allow-origin'), '*');
+
+  const preflight = await request('OPTIONS', '/profile', {
+    headers: {
+      Origin: extensionOrigin,
+      'Access-Control-Request-Method': 'PATCH',
+      'Access-Control-Request-Headers': 'authorization,content-type',
+    },
+  });
+  expectStatus(preflight, 204, 'extension origin preflight');
+  assert.equal(preflight.headers.get('access-control-allow-origin'), extensionOrigin);
+
+  for (const origin of [
+    `chrome-extension://${'a'.repeat(31)}`,
+    `chrome-extension://${'z'.repeat(32)}`,
+    `chrome-extension://${'a'.repeat(32)}/extra`,
+  ]) {
+    const blocked = await request('GET', '/health', { headers: { Origin: origin } });
+    expectStatus(blocked, 403, `bad extension origin ${origin}`);
+  }
 });
 
 test('dev auth login works in test mode and reuses the same account', async () => {
@@ -1243,13 +1286,20 @@ test('plans: Free and Pro limits are exact', async () => {
   assert.equal(free.json.plan.label, 'Free');
   assert.equal(free.json.plan.priceInr, 0);
   assert.equal(free.json.plan.lifetime, false);
-  assert.equal(free.json.plan.limits.profiles, 1);
-  assert.equal(free.json.plan.limits.savedFields, 30);
-  assert.equal(free.json.plan.limits.attachments, 1);
-  assert.equal(free.json.plan.limits.attachmentMb, 1);
+  assert.equal(free.json.plan.limits.profiles, 2);
+  assert.equal(free.json.plan.limits.savedFields, 10);
+  assert.equal(free.json.plan.limits.attachments, 0);
+  assert.equal(free.json.plan.limits.attachmentMb, 0);
+  assert.equal(free.json.plan.limits.dragDrops, 50);
+  assert.equal(free.json.plan.limits.fileUpload, false);
   assert.equal(free.json.plan.limits.prioritySupport, false);
   assert.equal(free.json.plan.limits.encryptedSync, false);
   assert.equal(free.json.plan.limits.dragToFill, true);
+  assert.equal(free.json.plan.limits.encryption, true);
+  assert.equal(free.json.plan.limits.siteConfirmation, true);
+  assert.equal(free.json.plan.limits.backup, true);
+  assert.ok(free.json.plan.features.includes('2 profiles'));
+  assert.ok(free.json.plan.features.includes('No file uploads'));
 
   const C = await loginExisting(uniqueEmailFor('carol2'));
   const pro = await request('GET', '/plan', { token: C.token });
@@ -1262,8 +1312,14 @@ test('plans: Free and Pro limits are exact', async () => {
   assert.equal(pro.json.plan.limits.savedFields, 'unlimited');
   assert.equal(pro.json.plan.limits.attachments, 10);
   assert.equal(pro.json.plan.limits.attachmentMb, 2.5);
+  assert.equal(pro.json.plan.limits.dragDrops, 'unlimited');
+  assert.equal(pro.json.plan.limits.fileUpload, true);
   assert.equal(pro.json.plan.limits.prioritySupport, true);
   assert.equal(pro.json.plan.limits.encryptedSync, true);
+  assert.equal(pro.json.plan.limits.dragToFill, true);
+  assert.equal(pro.json.plan.limits.encryption, true);
+  assert.equal(pro.json.plan.limits.siteConfirmation, true);
+  assert.equal(pro.json.plan.limits.backup, true);
   assert.ok(Array.isArray(pro.json.plan.features) && pro.json.plan.features.length >= 5);
 });
 
@@ -1290,7 +1346,7 @@ test('payments: create-order requires auth, rejects invalid plans and keeps the 
   assert.equal(created.json.plan, 'pro');
   assert.equal(
     created.json.checkoutUrl,
-    `${env.websiteUrl}/checkout.html?order=${encodeURIComponent(created.json.orderId)}`
+    `${baseUrl}/payments/checkout?orderId=${encodeURIComponent(created.json.orderId)}`
   );
   trackOrder(created.json.orderId);
 
@@ -1298,6 +1354,45 @@ test('payments: create-order requires auth, rejects invalid plans and keeps the 
   assert.equal(stored.amount, 49900);
   assert.equal(stored.currency, 'INR');
   assert.equal(String(stored.userId), N.user.id);
+});
+
+test('payments: checkout URLs honor forwarded proto and the checkout page is static HTML', async () => {
+  const N = await loginExisting(uniqueEmailFor('nora'));
+  const created = await request('POST', '/payments/create-order', {
+    token: N.token,
+    body: { plan: 'pro' },
+    headers: { 'x-forwarded-proto': 'https' },
+  });
+  expectStatus(created, 200, 'forwarded-proto order create');
+  trackOrder(created.json.orderId);
+  const origin = new URL(baseUrl).host;
+  assert.equal(
+    created.json.checkoutUrl,
+    `https://${origin}/api/payments/checkout?orderId=${encodeURIComponent(created.json.orderId)}`
+  );
+
+  const page = await request('GET', `/payments/checkout?orderId=${encodeURIComponent(created.json.orderId)}`);
+  expectStatus(page, 200, 'checkout page');
+  assert.match(page.headers.get('content-type') || '', /^text\/html/);
+  assert.equal(page.headers.get('cache-control'), 'no-store');
+  const csp = page.headers.get('content-security-policy') || '';
+  assert.match(csp, /default-src 'none'/);
+  assert.match(csp, /checkout\.razorpay\.com/);
+  assert.match(csp, /connect-src 'self'/);
+  assert.ok(page.text.includes('/api/payments/order/'), 'checkout page must fetch the public order summary');
+  assert.ok(page.text.includes('/api/payments/confirm'), 'checkout page must confirm live payments');
+  assert.ok(page.text.includes('/api/payments/mock-confirm'), 'checkout page must offer mock confirmation');
+  assert.ok(!page.text.includes('@infotray.test'), 'checkout page leaked an email');
+  assert.ok(!page.text.includes(created.json.orderId), 'checkout page must not interpolate the order id');
+
+  const missing = await request('GET', '/payments/checkout');
+  expectStatus(missing, 200, 'checkout page without order');
+  assert.match(missing.headers.get('content-type') || '', /^text\/html/);
+  assert.ok(missing.text.includes('Missing order'), 'checkout page must explain a missing order');
+
+  const invalid = await request('GET', '/payments/checkout?orderId=does-not-exist');
+  expectStatus(invalid, 200, 'checkout page with invalid order');
+  assert.ok(!invalid.text.includes('@infotray.test'), 'invalid checkout page leaked an email');
 });
 
 test('payments: public order summary is PII-free and unknown orders are 404', async () => {
@@ -1487,6 +1582,127 @@ test('payments: verify rejects bad signatures, wrong orders, wrong users and rep
   assert.ok(history.json.payments.some((row) => row.paymentId === paymentId && row.status === 'paid'));
 });
 
+test('payments: public confirm requires a valid signature, matches the order and is idempotent', async () => {
+  const N = await loginExisting(uniqueEmailFor('nora'));
+  const created = await request('POST', '/payments/create-order', { token: N.token, body: { plan: 'pro' } });
+  expectStatus(created, 200, 'confirm order create');
+  const orderId = created.json.orderId;
+  trackOrder(orderId);
+  const paymentId = `pay_qa_${runId}_confirm`;
+
+  const missing = await request('POST', '/payments/confirm', { body: {} });
+  expectError(missing, 400, 'VALIDATION_ERROR', 'confirm without fields');
+
+  const bad = await request('POST', '/payments/confirm', {
+    body: {
+      orderId,
+      razorpay_order_id: orderId,
+      razorpay_payment_id: paymentId,
+      razorpay_signature: '0'.repeat(64),
+    },
+  });
+  expectError(bad, 400, 'INVALID_SIGNATURE', 'confirm bad signature');
+
+  const mismatch = await request('POST', '/payments/confirm', {
+    body: {
+      orderId,
+      razorpay_order_id: `other_${runId}`,
+      razorpay_payment_id: paymentId,
+      razorpay_signature: razorpayService.signPaymentSignature(orderId, paymentId),
+    },
+  });
+  expectError(mismatch, 400, 'ORDER_MISMATCH', 'confirm order mismatch');
+
+  const signature = razorpayService.signPaymentSignature(orderId, paymentId);
+  const first = await request('POST', '/payments/confirm', {
+    body: {
+      orderId,
+      razorpay_order_id: orderId,
+      razorpay_payment_id: paymentId,
+      razorpay_signature: signature,
+    },
+  });
+  expectStatus(first, 200, 'public confirm valid signature');
+  assert.equal(first.json.status, 'paid');
+  assert.equal(first.json.plan, 'pro');
+
+  const repeat = await request('POST', '/payments/confirm', {
+    body: {
+      orderId,
+      razorpay_order_id: orderId,
+      razorpay_payment_id: paymentId,
+      razorpay_signature: signature,
+    },
+  });
+  expectStatus(repeat, 200, 'public confirm idempotent retry');
+  assert.equal(repeat.json.status, 'paid');
+  assert.equal(repeat.json.plan, 'pro');
+  assert.equal(await Payment.countDocuments({ orderId }), 1);
+
+  const order = await Order.findOne({ orderId }).lean();
+  assert.equal(order.status, 'paid');
+  assert.equal(String(order.userId), N.user.id);
+
+  const liveOrderId = `qa_confirm_live_${runId}`;
+  await Order.create({
+    userId: N.user.id,
+    orderId: liveOrderId,
+    plan: 'pro',
+    amount: 49900,
+    currency: 'INR',
+    status: 'created',
+    mode: 'live',
+  });
+  trackOrder(liveOrderId);
+  const livePaymentId = `pay_qa_${runId}_liveconfirm`;
+  const modeMismatch = await request('POST', '/payments/confirm', {
+    body: {
+      orderId: liveOrderId,
+      razorpay_order_id: liveOrderId,
+      razorpay_payment_id: livePaymentId,
+      razorpay_signature: razorpayService.signPaymentSignature(liveOrderId, livePaymentId),
+    },
+  });
+  expectError(modeMismatch, 409, 'ORDER_MODE_MISMATCH', 'confirm order mode mismatch');
+});
+
+test('payments: public mock-confirm is mock-only and settles with a synthetic payment id', async () => {
+  const N = await loginExisting(uniqueEmailFor('nora'));
+  const created = await request('POST', '/payments/create-order', { token: N.token, body: { plan: 'pro' } });
+  expectStatus(created, 200, 'mock-confirm order create');
+  const orderId = created.json.orderId;
+  trackOrder(orderId);
+
+  const saved = { mode: env.paymentsMode };
+  try {
+    env.paymentsMode = 'live';
+    const live = await request('POST', '/payments/mock-confirm', { body: { orderId } });
+    expectError(live, 404, 'NOT_FOUND', 'mock-confirm in live mode');
+  } finally {
+    env.paymentsMode = saved.mode;
+  }
+
+  const pay = await request('POST', '/payments/mock-confirm', { body: { orderId } });
+  expectStatus(pay, 200, 'public mock-confirm');
+  assert.equal(pay.json.status, 'paid');
+  assert.equal(pay.json.plan, 'pro');
+
+  const payment = await Payment.findOne({ orderId }).lean();
+  assert.ok(payment, 'mock-confirm payment missing');
+  assert.match(payment.paymentId, /^mockpay_[a-f0-9]{16,}$/);
+  assert.equal(payment.source, 'checkout_mock_confirm');
+
+  const repeat = await request('POST', '/payments/mock-confirm', { body: { orderId } });
+  expectStatus(repeat, 200, 'repeat mock-confirm');
+  assert.equal(repeat.json.status, 'paid');
+  assert.equal(await Payment.countDocuments({ orderId }), 1);
+
+  const missing = await request('POST', '/payments/mock-confirm', { body: {} });
+  expectError(missing, 400, 'VALIDATION_ERROR', 'mock-confirm without order');
+  const unknown = await request('POST', '/payments/mock-confirm', { body: { orderId: `missing_${runId}` } });
+  expectError(unknown, 404, 'ORDER_NOT_FOUND', 'mock-confirm unknown order');
+});
+
 test('payments: webhook verifies HMAC, rejects mismatches and settles idempotently', async () => {
   const N = await loginExisting(uniqueEmailFor('nora'));
   const order = await request('POST', '/payments/create-order', { token: N.token, body: { plan: 'pro' } });
@@ -1652,6 +1868,75 @@ test('payments: concurrent verification and mock-pay never double-grant', async 
   const me = await request('GET', '/auth/me', { token: Z.token });
   expectStatus(me, 200, 'Z after concurrent payments');
   assert.equal(me.json.user.plan, 'pro');
+});
+
+test('bug reports: require auth, validate input, persist and appear in the admin list', async () => {
+  const description = `QA bug ${runId}: saved fields disappear after the extension restarts.`;
+  const unauth = await request('POST', '/bug-reports', { body: { description } });
+  expectError(unauth, 401, 'AUTH_REQUIRED', 'unauth bug report');
+
+  const short = await request('POST', '/bug-reports', { token: A.token, body: { description: 'too short' } });
+  expectError(short, 400, 'VALIDATION_ERROR', 'short bug report');
+
+  const long = await request('POST', '/bug-reports', { token: A.token, body: { description: 'x'.repeat(4001) } });
+  expectError(long, 400, 'VALIDATION_ERROR', 'long bug report');
+
+  const badSource = await request('POST', '/bug-reports', {
+    token: A.token,
+    body: { description, source: 'desktop' },
+  });
+  expectError(badSource, 400, 'VALIDATION_ERROR', 'invalid bug report source');
+
+  const longVersion = await request('POST', '/bug-reports', {
+    token: A.token,
+    body: { description, appVersion: 'v'.repeat(41) },
+  });
+  expectError(longVersion, 400, 'VALIDATION_ERROR', 'long app version');
+
+  const created = await request('POST', '/bug-reports', {
+    token: A.token,
+    body: {
+      description,
+      appVersion: '1.4.0',
+      platform: 'Chrome 140 / Windows 11',
+      source: 'extension',
+    },
+  });
+  expectStatus(created, 200, 'bug report create');
+  assert.equal(created.json.ok, true);
+  assert.match(created.json.id, /^[a-f0-9]{24}$/);
+  state.bugReports.add(String(created.json.id));
+  assertNoStack(created, 'bug report create');
+
+  const stored = await BugReport.findById(created.json.id).lean();
+  assert.ok(stored, 'bug report row missing');
+  assert.equal(String(stored.userId), A.user.id);
+  assert.equal(stored.description, description);
+  assert.equal(stored.appVersion, '1.4.0');
+  assert.equal(stored.platform, 'Chrome 140 / Windows 11');
+  assert.equal(stored.source, 'extension');
+  assert.equal(stored.status, 'open');
+  assert.equal(stored.adminNote, '');
+
+  const missingAdmin = await request('GET', '/admin/bug-reports');
+  expectError(missingAdmin, 401, 'ADMIN_AUTH_REQUIRED', 'bug report admin list without key');
+
+  const list = await adminRequest('GET', '/admin/bug-reports?status=open&page=1&limit=10');
+  expectStatus(list, 200, 'admin bug report list');
+  assert.ok(Array.isArray(list.json.reports));
+  assert.ok(list.json.reports.some((row) => row.id === created.json.id));
+  assert.equal(list.json.page, 1);
+  assert.equal(list.json.limit, 10);
+  assert.ok(list.json.total >= 1);
+  assert.ok(list.json.pages >= 1);
+  const row = list.json.reports.find((entry) => entry.id === created.json.id);
+  assert.equal(row.source, 'extension');
+  assert.equal(row.status, 'open');
+  assert.ok(!('adminKey' in row), 'admin list leaked a key field');
+  assertNoStack(list, 'admin bug report list');
+
+  const badStatus = await adminRequest('GET', '/admin/bug-reports?status=unknown');
+  expectError(badStatus, 400, 'VALIDATION_ERROR', 'invalid bug report status filter');
 });
 
 test('admin: missing and wrong keys return 401 JSON and never echo the key', async () => {

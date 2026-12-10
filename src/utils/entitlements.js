@@ -6,10 +6,12 @@ const PLAN_LABELS = {
 };
 
 const FREE_LIMITS = {
-  profiles: 1,
-  savedFields: 30,
-  attachments: 1,
-  attachmentMb: 1,
+  profiles: 2,
+  savedFields: 10,
+  attachments: 0,
+  attachmentMb: 0,
+  dragDrops: 50,
+  fileUpload: false,
   dragToFill: true,
   encryption: true,
   siteConfirmation: true,
@@ -23,6 +25,8 @@ const PRO_LIMITS = {
   savedFields: 'unlimited',
   attachments: 10,
   attachmentMb: 2.5,
+  dragDrops: 'unlimited',
+  fileUpload: true,
   dragToFill: true,
   encryption: true,
   siteConfirmation: true,
@@ -32,18 +36,20 @@ const PRO_LIMITS = {
 };
 
 const FREE_FEATURES = [
-  '1 profile',
-  '30 saved fields',
-  '1 attachment (up to 1 MB)',
+  '2 profiles',
+  '10 saved fields',
+  '50 drag-to-fill drops',
   'Drag-to-fill',
   'AES-GCM encryption, auto-lock and site confirmation',
   'Manual encrypted backup',
+  'No file uploads',
 ];
 
 const PRO_FEATURES = [
   'Unlimited profiles',
   'Unlimited saved fields',
-  '10 attachments (up to 2.5 MB each)',
+  'Unlimited drag-to-fill drops',
+  'File uploads up to 2.5 MB (10 attachments)',
   'All Free features',
   'Priority support and early builds',
   'Encrypted sync (future)',

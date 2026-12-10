@@ -9,6 +9,7 @@ const planService = require('../services/planService');
 const { ApiError, errorPayload } = require('../utils/errors');
 const { sanitizeErrorForLog } = require('../middlewares/errorHandler');
 const { PLAN_LABELS } = require('../utils/entitlements');
+const { CHECKOUT_HTML } = require('../views/checkout');
 
 function randomMockOrderId() {
   return `mock_ord_${crypto.randomBytes(12).toString('hex')}`;
@@ -18,8 +19,23 @@ function randomMockPaymentId() {
   return `mock_pay_${crypto.randomBytes(12).toString('hex')}`;
 }
 
-function checkoutUrl(orderId) {
-  return `${env.websiteUrl}/checkout.html?order=${encodeURIComponent(orderId)}`;
+function randomCheckoutMockPaymentId() {
+  return `mockpay_${crypto.randomBytes(12).toString('hex')}`;
+}
+
+function requestProtocol(req) {
+  const forwarded = req.headers && req.headers['x-forwarded-proto'];
+  if (forwarded) {
+    const proto = String(forwarded).split(',')[0].trim().toLowerCase();
+    if (proto === 'https' || proto === 'http') return proto;
+  }
+  return req.protocol === 'https' ? 'https' : 'http';
+}
+
+function checkoutUrl(req, orderId) {
+  const host = req.get('host');
+  const origin = `${requestProtocol(req)}://${host}`;
+  return `${origin}/api/payments/checkout?orderId=${encodeURIComponent(orderId)}`;
 }
 
 function requiredString(value, field, maxLength = 200) {
@@ -94,7 +110,7 @@ module.exports.createOrder = async (req, res, next) => {
       currency: 'INR',
       keyId: mode === 'live' ? env.razorpay.keyId : null,
       mode,
-      checkoutUrl: checkoutUrl(orderId),
+      checkoutUrl: checkoutUrl(req, orderId),
       plan: 'pro',
       status: 'created',
     });
@@ -131,6 +147,20 @@ module.exports.getOrder = async (req, res, next) => {
   }
 };
 
+module.exports.checkoutPage = async (req, res, next) => {
+  try {
+    res.set({
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy':
+        "default-src 'none'; script-src 'unsafe-inline' https://checkout.razorpay.com https://api.razorpay.com https://*.razorpay.com; style-src 'unsafe-inline'; img-src 'self' data: https://*.razorpay.com; connect-src 'self' https://api.razorpay.com https://checkout.razorpay.com https://lumberjack.razorpay.com https://*.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com https://*.razorpay.com; base-uri 'none'; form-action 'none'",
+    });
+    return res.status(200).send(CHECKOUT_HTML);
+  } catch (error) {
+    return next(error);
+  }
+};
+
 module.exports.verify = async (req, res, next) => {
   try {
     const body = req.body || {};
@@ -162,6 +192,73 @@ module.exports.verify = async (req, res, next) => {
       user: req.user,
     });
 
+    return res.json({ status: result.status, plan: result.plan });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+module.exports.confirm = async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const orderId = requiredString(body.orderId, 'orderId', 120);
+    const razorpayOrderId = requiredString(body.razorpay_order_id, 'razorpay_order_id', 120);
+    const razorpayPaymentId = requiredString(body.razorpay_payment_id, 'razorpay_payment_id', 120);
+    const signature = requiredString(body.razorpay_signature, 'razorpay_signature', 512);
+
+    if (orderId !== razorpayOrderId) {
+      throw new ApiError('ORDER_MISMATCH', 'The Razorpay order does not match this order.', 400);
+    }
+    if (!razorpayService.verifyPaymentSignature({ orderId, paymentId: razorpayPaymentId, signature })) {
+      throw new ApiError('INVALID_SIGNATURE', 'Payment signature verification failed.', 400);
+    }
+
+    const order = await Order.findOne({ orderId });
+    if (!order) throw new ApiError('ORDER_NOT_FOUND', 'Order not found', 404);
+    paymentService.assertOrderIntegrity(order);
+    if (order.mode !== env.paymentsMode) {
+      throw new ApiError('ORDER_MODE_MISMATCH', 'This order cannot be settled in the current payment mode.', 409);
+    }
+
+    const result = await paymentService.settlePaidOrder({
+      orderId,
+      paymentId: razorpayPaymentId,
+      raw: { mode: env.paymentsMode, source: 'checkout_confirm' },
+      source: 'checkout_confirm',
+      mode: env.paymentsMode,
+      user: null,
+    });
+
+    return res.json({ status: result.status, plan: result.plan });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+module.exports.mockConfirm = async (req, res, next) => {
+  try {
+    if (env.paymentsMode !== 'mock') {
+      return res.status(404).json(errorPayload('NOT_FOUND', 'Not found'));
+    }
+    if (!(await settingsService.isEnabled('paymentsEnabled'))) {
+      throw new ApiError('PAYMENTS_DISABLED', 'Payments are temporarily disabled.', 503);
+    }
+    const orderId = requiredString(req.body && req.body.orderId, 'orderId', 120);
+    const order = await Order.findOne({ orderId });
+    if (!order) throw new ApiError('ORDER_NOT_FOUND', 'Order not found', 404);
+    if (order.mode !== 'mock') {
+      throw new ApiError('ORDER_MODE_MISMATCH', 'This is not a mock order.', 409);
+    }
+    paymentService.assertOrderIntegrity(order);
+
+    const result = await paymentService.settlePaidOrder({
+      orderId,
+      paymentId: randomCheckoutMockPaymentId(),
+      raw: { mode: 'mock', source: 'checkout_mock_confirm' },
+      source: 'checkout_mock_confirm',
+      mode: 'mock',
+      user: null,
+    });
     return res.json({ status: result.status, plan: result.plan });
   } catch (error) {
     return next(error);
@@ -333,4 +430,5 @@ module.exports.history = async (req, res, next) => {
 
 module.exports._test = {
   checkoutUrl,
+  requestProtocol,
 };

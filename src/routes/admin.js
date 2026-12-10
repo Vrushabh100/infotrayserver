@@ -3,6 +3,7 @@ const wrapAsync = require('../utils/wrapAsync');
 const adminAuth = require('../middlewares/adminAuth');
 const { adminLimiter } = require('../middlewares/rateLimiter');
 const adminController = require('../controllers/adminController');
+const bugReportController = require('../controllers/bugReportController');
 
 const router = express.Router();
 
@@ -16,6 +17,7 @@ router.delete('/users/:id', wrapAsync(adminController.deleteUser));
 router.get('/payments', wrapAsync(adminController.listPayments));
 router.get('/orders', wrapAsync(adminController.listOrders));
 router.get('/referrals', wrapAsync(adminController.listReferrals));
+router.get('/bug-reports', wrapAsync(bugReportController.adminList));
 router.post('/referrals', wrapAsync(adminController.createReferral));
 router.patch('/referrals/:id', wrapAsync(adminController.updateReferral));
 router.delete('/referrals/:id', wrapAsync(adminController.deleteReferral));

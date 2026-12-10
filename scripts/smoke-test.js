@@ -51,6 +51,7 @@ const Order = require('../src/models/Order');
 const Payment = require('../src/models/Payment');
 const AuditLog = require('../src/models/AuditLog');
 const Settings = require('../src/models/Settings');
+const BugReport = require('../src/models/BugReport');
 const razorpayService = require('../src/services/razorpayService');
 const authController = require('../src/controllers/authController');
 
@@ -150,6 +151,7 @@ async function cleanup() {
       });
       await Payment.deleteMany({ userId: { $in: userIds } });
       await Order.deleteMany({ userId: { $in: userIds } });
+      await BugReport.deleteMany({ userId: { $in: userIds } });
       await AuditLog.deleteMany({
         targetId: { $in: [...userIds, ...createdReferralIds] },
       });
@@ -244,9 +246,12 @@ async function main() {
     const res = await request('GET', '/auth/me', { token: tokenA });
     expect(res.status === 200, `expected 200, got ${res.status}`);
     expect(res.json.user.id === userA.id, 'user id mismatch');
-    expect(res.json.plan.limits.profiles === 1, 'free profiles limit wrong');
-    expect(res.json.plan.limits.savedFields === 30, 'free saved fields limit wrong');
-    expect(res.json.plan.limits.attachmentMb === 1, 'free attachment size wrong');
+    expect(res.json.plan.limits.profiles === 2, 'free profiles limit wrong');
+    expect(res.json.plan.limits.savedFields === 10, 'free saved fields limit wrong');
+    expect(res.json.plan.limits.attachments === 0, 'free attachments limit wrong');
+    expect(res.json.plan.limits.attachmentMb === 0, 'free attachment size wrong');
+    expect(res.json.plan.limits.dragDrops === 50, 'free drag drops limit wrong');
+    expect(res.json.plan.limits.fileUpload === false, 'free file upload should be disabled');
     expect(res.json.user.planExpiresAt === null, 'free plan expiry should be null');
   });
 
@@ -432,7 +437,7 @@ async function main() {
     expect(res.json.status === 'created', 'order status must be created');
     expect(res.json.plan === 'pro', 'order plan must be pro');
     expect(
-      res.json.checkoutUrl === `${env.websiteUrl}/checkout.html?order=${encodeURIComponent(res.json.orderId)}`,
+      res.json.checkoutUrl === `${baseUrl}/payments/checkout?orderId=${encodeURIComponent(res.json.orderId)}`,
       'checkoutUrl mismatch'
     );
     orderIdB = res.json.orderId;

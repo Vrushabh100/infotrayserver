@@ -18,6 +18,11 @@ function parseBool(value) {
   return String(value || '').trim().toLowerCase() === 'true';
 }
 
+function parseBoolDefault(value, fallback) {
+  if (value === undefined || value === null || String(value).trim() === '') return fallback;
+  return parseBool(value);
+}
+
 function parseOrigins(value) {
   return String(value || '')
     .split(',')
@@ -52,6 +57,8 @@ const adminApiKey = String(process.env.ADMIN_API_KEY || '').trim();
 const mongoUri = String(process.env.MONGODB_URI || '').trim();
 const websiteUrl = normalizeBaseUrl(process.env.WEBSITE_URL, 'https://infotray.aiplex.app');
 const allowedOrigins = parseOrigins(process.env.ALLOWED_ORIGINS);
+const allowExtensionOrigins = parseBoolDefault(process.env.ALLOW_EXTENSION_ORIGINS, true);
+const EXTENSION_ORIGIN_RE = /^chrome-extension:\/\/[a-p]{32}$/i;
 
 if (jwtSecret.length < 32) {
   throw new Error('JWT_SECRET is required and must be at least 32 characters.');
@@ -124,6 +131,9 @@ if (port < 1 || port > 65535) {
 function isOriginAllowed(origin) {
   if (!origin) return true;
   if (allowedOrigins.includes(origin)) return true;
+  if (allowExtensionOrigins && typeof origin === 'string' && EXTENSION_ORIGIN_RE.test(origin)) {
+    return true;
+  }
   if (!isProduction && /^https?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?$/i.test(origin)) {
     return true;
   }
@@ -153,6 +163,7 @@ const env = {
   proPriceInr,
   websiteUrl,
   allowedOrigins,
+  allowExtensionOrigins,
   devAuthEnabled,
   devAuthConfigured: parseBool(process.env.DEV_AUTH_ENABLED),
   sentryDsn: String(process.env.SENTRY_DSN || '').trim(),

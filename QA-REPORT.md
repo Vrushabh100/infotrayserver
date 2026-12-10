@@ -1,5 +1,7 @@
 # Infotray 2.1.3 — Final QA and Security Report
 
+> **Historical (Infotray 2.1.3).** This copy is retained as the historical 2.1.3 evidence set. The 2.2.0 QA scope is tracked separately in `qa/QA-REPORT.md` section 11.
+
 **Product:** Infotray
 **Release:** 2.1.3
 **Plan:** Pro lifetime, ₹499 one-time
