@@ -1,0 +1,32 @@
+{
+  "name": "infotray-server",
+  "version": "1.0.0",
+  "description": "Infotray backend - Express 5 + MongoDB Atlas identity, plan, referral, payment and admin API.",
+  "main": "app.js",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "start": "node app.js",
+    "dev": "node app.js",
+    "check": "node scripts/check-syntax.js",
+    "test:syntax": "node scripts/check-syntax.js",
+    "test:smoke": "node scripts/smoke-test.js",
+    "test:qa": "node --test tests/qa.test.js",
+    "test:all": "node scripts/check-syntax.js && node scripts/smoke-test.js && node --test tests/qa.test.js",
+    "test": "node scripts/check-syntax.js && node scripts/smoke-test.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^17.2.1",
+    "express": "^5.1.0",
+    "express-rate-limit": "^8.6.1",
+    "google-auth-library": "^11.0.0",
+    "helmet": "^8.3.0",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^9.13.3",
+    "razorpay": "^2.9.8"
+  }
+}
