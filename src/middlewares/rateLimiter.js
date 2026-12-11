@@ -46,6 +46,12 @@ const bugReportLimiter = limiter({
   message: 'Too many bug reports, please try again later.',
 });
 
+const webhookLimiter = limiter({
+  windowMs: 60 * 1000,
+  limit: isDev ? 1000 : 120,
+  message: 'Too many payment webhook requests, please try again later.',
+});
+
 const adminLimiter = limiter({
   windowMs: 15 * 60 * 1000,
   limit: isDev ? 300 : 120,
@@ -64,6 +70,7 @@ module.exports = {
   paymentLimiter,
   paymentConfirmLimiter,
   bugReportLimiter,
+  webhookLimiter,
   adminLimiter,
   apiLimiter,
 };

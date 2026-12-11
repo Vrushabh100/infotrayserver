@@ -240,6 +240,9 @@ async function redeemCodeForUser(user, rawCode) {
     set.plan = 'pro';
     set.planLabel = 'Pro';
     set.planExpiresAt = null;
+    set.planGrantedBy = {
+      $cond: [{ $eq: ['$plan', 'pro'] }, { $ifNull: ['$planGrantedBy', null] }, claimed.code],
+    };
     set.planSource = {
       $cond: [
         { $eq: ['$plan', 'pro'] },
@@ -322,6 +325,51 @@ async function redeemCodeForUser(user, rawCode) {
   };
 }
 
+async function revokeGrantsForCode(rawCode) {
+  const code = normalizeReferralCode(rawCode) || String(rawCode || '').trim().toUpperCase();
+  if (!code) return { code: '', revokedUserIds: [], revokedCount: 0 };
+  const marker = `referral:${code}`;
+  const linkFilter = {
+    $or: [{ planGrantedBy: code }, { entitlementRefs: code }, { entitlementRefs: marker }],
+  };
+  const candidates = await User.find({
+    plan: 'pro',
+    planSource: 'referral',
+    ...linkFilter,
+  })
+    .select('_id planGrantedBy entitlementRefs')
+    .lean();
+
+  const revokedUserIds = [];
+  for (const candidate of candidates) {
+    const refs = Array.isArray(candidate.entitlementRefs) ? candidate.entitlementRefs.map(String) : [];
+    const linkedByTarget =
+      candidate.planGrantedBy === code || refs.includes(code) || refs.includes(marker);
+    const linkedElsewhere =
+      (candidate.planGrantedBy && candidate.planGrantedBy !== code) ||
+      refs.some((ref) => ref !== code && ref !== marker);
+    if (!linkedByTarget || linkedElsewhere) continue;
+
+    const updated = await User.updateOne(
+      { _id: candidate._id, plan: 'pro', planSource: 'referral', ...linkFilter },
+      {
+        $set: {
+          plan: 'free',
+          planLabel: 'Free',
+          planSource: 'none',
+          planSince: null,
+          planExpiresAt: null,
+          planGrantedBy: null,
+        },
+        $pull: { entitlementRefs: { $in: [code, marker] } },
+      }
+    );
+    if (updated.modifiedCount) revokedUserIds.push(String(candidate._id));
+  }
+
+  return { code, revokedUserIds, revokedCount: revokedUserIds.length };
+}
+
 async function personalOverview(user) {
   const codeDoc = await ensurePersonalReferralCode(user);
   const [signups, recentUsers] = await Promise.all([
@@ -356,6 +404,7 @@ module.exports = {
   ensurePersonalReferralCode,
   previewForApply,
   redeemCodeForUser,
+  revokeGrantsForCode,
   personalOverview,
   usesLeft,
 };

@@ -155,8 +155,10 @@ marked paid only after the user's lifetime entitlement is saved, and a unique
 `paymentId` plus `entitlementRefs` makes webhook/verify retries safe.
 
 Mock mode is for development and self-contained demos. `/api/payments/mock-pay`
-activates Pro without a charge. Never leave `PAYMENTS_MODE=mock` on a public
-production deployment unless that is an intentional controlled test.
+activates Pro without a charge. The server refuses to start with `NODE_ENV=production`
+and `PAYMENTS_MODE=mock`; an isolated staging deployment may opt in explicitly with
+`ALLOW_INSECURE_PRODUCTION_MOCK_PAYMENTS=true`. Live mode requires the Razorpay key
+pair and `RAZORPAY_WEBHOOK_SECRET`.
 
 ### Admin API for Pinco
 
@@ -177,7 +179,7 @@ traffic. Never ship the admin key to a browser or the extension.
 | GET | `/api/admin/referrals` | Query `page`, `limit`, `type` |
 | POST | `/api/admin/referrals` | Body `{ code?, planGrant:"pro", maxUses, expiresAt?, note }`; invite grants Pro lifetime |
 | PATCH | `/api/admin/referrals/:id` | Body `{ active?, maxUses?, expiresAt?, note? }`; audited |
-| DELETE | `/api/admin/referrals/:id` | Deletes the code and audits; already-granted lifetime Pro is retained |
+| DELETE | `/api/admin/referrals/:id` | Deletes the code and audits; linked referral grants are revoked |
 | GET | `/api/admin/settings` | Operational settings |
 | PATCH | `/api/admin/settings` | Toggle signups/payments/referrals, support email, announcement |
 | GET | `/api/admin/audit` | Query `page`, `limit`, `action`, `targetType` |
@@ -194,7 +196,9 @@ from auth, profile, and payment routes with `403 ACCOUNT_RESTRICTED`.
 - An account may apply one code ever. Re-applying the same code is idempotent; a
   different code returns `409 REFERRAL_ALREADY_APPLIED`; using one's own code returns
   `400 SELF_REFERRAL`.
-- Deleting an invite code does not revoke Pro from people who already redeemed it.
+- Disabling or deleting an invite code revokes Pro from redeemers whose only grant is
+  that code and whose `planSource` is `referral`. Legacy grants created before
+  `planGrantedBy` was recorded have no data link and must be reviewed manually.
 
 ## Environment variables
 
@@ -209,14 +213,18 @@ dashboard. `.env` is git-ignored.
 | `JWT_EXPIRES_DAYS` | no | Default `30`, clamped 1-90 |
 | `GOOGLE_CLIENT_ID` | yes | Web OAuth client ID |
 | `GOOGLE_CLIENT_SECRET` | yes | Server only; never in extension/website |
-| `GOOGLE_REDIRECT_URI` | recommended | Registered website/extension callback used by clients |
+| `GOOGLE_REDIRECT_URI` | recommended | Exact configured website callback accepted by code exchange |
+| `GOOGLE_EXTENSION_REDIRECT_URI` | no | Exact extension callback; defaults to the pinned extension ID |
 | `RAZORPAY_KEY_ID` | live only | Public Razorpay key ID |
 | `RAZORPAY_KEY_SECRET` | live only | Server-only signing secret |
-| `RAZORPAY_WEBHOOK_SECRET` | recommended | Webhook secret; falls back to key secret in live mode |
-| `PAYMENTS_MODE` | no | `mock` or `live`; empty = live if both Razorpay keys exist, else mock |
+| `RAZORPAY_WEBHOOK_SECRET` | live only | Required for live mode; webhook HMAC secret |
+| `PAYMENTS_MODE` | no | `mock` or `live`; empty = live if both Razorpay keys exist, else mock. Production must be `live`. |
+| `ALLOW_INSECURE_PRODUCTION_MOCK_PAYMENTS` | no | Unsafe override, default `false`; isolated staging only |
 | `PRO_PRICE_INR` | no | Default `499`; backend sends `49900` paise |
 | `WEBSITE_URL` | yes | `https://infotray.aiplex.app`; builds the checkout URL |
 | `ALLOWED_ORIGINS` | yes | Comma-separated exact browser origins, no `*` |
+| `ALLOW_EXTENSION_ORIGINS` | no | Accept the pinned extension origin; default `true` |
+| `EXTENSION_ORIGIN_ID` | no | Pinned Chrome extension ID; default `plhfdejgildalnehgcmpiaoajooedgpc` |
 | `ADMIN_API_KEY` | yes | ≥24 random chars; Pinco header only |
 | `NODE_ENV` | yes in prod | `production` on Render |
 | `DEV_AUTH_ENABLED` | no | Dev-only test login; ignored in production |

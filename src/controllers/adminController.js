@@ -545,17 +545,28 @@ module.exports.updateReferral = async (req, res, next) => {
     if (!Object.keys(changes).length) throw new ApiError('VALIDATION_ERROR', 'No referral fields were provided', 400);
 
     await referralCode.save();
+    const revocation =
+      changes.active === false
+        ? await referralService.revokeGrantsForCode(referralCode.code)
+        : { revokedCount: 0, revokedUserIds: [] };
     await auditService.record(req, {
       action: 'referral.update',
       targetType: 'referral',
       targetId: referralCode._id,
-      metadata: changes,
+      metadata: {
+        ...changes,
+        revokedUsers: revocation.revokedCount,
+        revokedUserIds: revocation.revokedUserIds,
+      },
     });
 
     const owner = referralCode.ownerUserId
       ? await User.findById(referralCode.ownerUserId).select('email name username').lean()
       : null;
-    return res.json({ referral: referralObject(referralCode, owner) });
+    return res.json({
+      referral: referralObject(referralCode, owner),
+      revokedUsers: revocation.revokedCount,
+    });
   } catch (error) {
     return next(error);
   }
@@ -567,6 +578,7 @@ module.exports.deleteReferral = async (req, res, next) => {
     const referralCode = await ReferralCode.findById(id);
     if (!referralCode) throw new ApiError('REFERRAL_NOT_FOUND', 'Referral code not found', 404);
 
+    const revocation = await referralService.revokeGrantsForCode(referralCode.code);
     const audit = await auditService.record(req, {
       action: 'referral.delete',
       targetType: 'referral',
@@ -575,10 +587,17 @@ module.exports.deleteReferral = async (req, res, next) => {
         code: referralCode.code,
         type: referralCode.type,
         usedCount: referralCode.usedCount,
+        revokedUsers: revocation.revokedCount,
+        revokedUserIds: revocation.revokedUserIds,
       },
     });
     await referralCode.deleteOne();
-    return res.json({ ok: true, deletedId: String(id), auditId: String(audit._id) });
+    return res.json({
+      ok: true,
+      deletedId: String(id),
+      auditId: String(audit._id),
+      revokedUsers: revocation.revokedCount,
+    });
   } catch (error) {
     return next(error);
   }

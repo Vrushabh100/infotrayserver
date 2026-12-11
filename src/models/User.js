@@ -24,6 +24,7 @@ const userSchema = new mongoose.Schema(
     plan: { type: String, enum: ['free', 'pro'], default: 'free' },
     planLabel: { type: String, default: 'Free' },
     planSource: { type: String, enum: ['none', 'purchase', 'referral', 'admin'], default: 'none' },
+    planGrantedBy: { type: String, default: null, uppercase: true, trim: true, maxlength: 40 },
     planSince: { type: Date, default: null },
     planExpiresAt: { type: Date, default: null },
     entitlementRefs: { type: [String], default: [] },
@@ -50,6 +51,7 @@ userSchema.index({ email: 1 }, { unique: true });
 userSchema.index({ username: 1 }, { unique: true });
 userSchema.index({ referralCode: 1 }, { unique: true, partialFilterExpression: { referralCode: { $type: 'string' } } });
 userSchema.index({ referredByUserId: 1 });
+userSchema.index({ planSource: 1, planGrantedBy: 1 });
 userSchema.index({ status: 1, createdAt: -1 });
 userSchema.index({ createdAt: -1 });
 

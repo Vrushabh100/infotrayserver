@@ -85,12 +85,32 @@ async function rateLimitProbe() {
   });
 }
 
+function redirectProbe() {
+  const env = require('../../src/config/env');
+  const candidates = [
+    env.google.extensionRedirectUri,
+    env.google.redirectUri,
+    'https://evil.example/oauth/callback',
+    'http://localhost:3000/oauth/callback',
+    'http://127.0.0.1:3000/oauth/callback',
+    `${env.google.extensionRedirectUri}extra`,
+  ];
+  return {
+    extensionRedirectUri: env.google.extensionRedirectUri,
+    websiteRedirectUri: env.google.redirectUri,
+    allowedRedirectUris: env.google.allowedRedirectUris,
+    checks: Object.fromEntries(candidates.map((value) => [value, env.isGoogleRedirectAllowed(value)])),
+  };
+}
+
 (async () => {
   let result;
   if (mode === 'dev-login') {
     result = await devLoginProbe();
   } else if (mode === 'rate-limits') {
     result = await rateLimitProbe();
+  } else if (mode === 'redirects') {
+    result = redirectProbe();
   } else if (mode === 'env') {
     const env = require('../../src/config/env');
     result = {

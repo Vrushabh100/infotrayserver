@@ -4,7 +4,7 @@ const { sanitizeErrorForLog } = require('../middlewares/errorHandler');
 async function record(req, entry) {
   try {
     return await AuditLog.create({
-      actor: 'admin',
+      actor: entry.actor || 'admin',
       action: entry.action,
       targetType: entry.targetType || '',
       targetId: entry.targetId ? String(entry.targetId) : '',

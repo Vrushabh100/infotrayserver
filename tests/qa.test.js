@@ -60,6 +60,8 @@ const tokenService = require('../src/services/tokenService');
 const authController = require('../src/controllers/authController');
 const { ApiError } = require('../src/utils/errors');
 const { errorHandler, sanitizeErrorForLog } = require('../src/middlewares/errorHandler');
+const { parsePagination, MAX_PAGE } = require('../src/utils/validation');
+const bugReportController = require('../src/controllers/bugReportController');
 
 const runId = `${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`;
 const state = {
@@ -441,6 +443,18 @@ test('health, helmet headers and no x-powered-by', async () => {
   assert.equal(res.headers.get('x-frame-options'), 'SAMEORIGIN');
 });
 
+test('webhook route has a dedicated limiter and keeps the 1MB raw body parser', async () => {
+  const appSource = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
+  const limiterSource = fs.readFileSync(path.join(ROOT, 'src', 'middlewares', 'rateLimiter.js'), 'utf8');
+  assert.match(limiterSource, /const webhookLimiter = limiter\(/);
+  assert.match(limiterSource, /\bwebhookLimiter,/, 'webhookLimiter must be exported');
+  assert.match(
+    appSource,
+    /app\.post\(\s*'\/api\/payments\/webhook',\s*webhookLimiter,\s*express\.raw\(\{\s*type:\s*'\*\/\*',\s*limit:\s*'1mb'\s*\}\)/s,
+    'webhook limiter must run before the raw body parser'
+  );
+});
+
 test('CORS allows configured origins and rejects unknown ones', async () => {
   const allowed = await request('GET', '/health', { headers: { Origin: 'https://infotray.aiplex.app' } });
   expectStatus(allowed, 200, 'allowed CORS');
@@ -471,12 +485,13 @@ test('CORS preflight succeeds for allowed origins and fails for unknown origins'
   expectStatus(blocked, 403, 'blocked preflight');
 });
 
-test('CORS accepts installed Chrome extension origins and rejects malformed ones', async () => {
-  const extensionOrigin = `chrome-extension://${'a'.repeat(32)}`;
-  assert.equal(env.allowExtensionOrigins, true, 'extension origins must be enabled by default');
+test('CORS accepts only the pinned Chrome extension origin and rejects other extension origins', async () => {
+  assert.equal(env.allowExtensionOrigins, true, 'extension origin support must be enabled by default');
+  assert.equal(env.extensionOriginId, 'plhfdejgildalnehgcmpiaoajooedgpc');
+  const extensionOrigin = env.extensionOrigin;
 
   const allowed = await request('GET', '/health', { headers: { Origin: extensionOrigin } });
-  expectStatus(allowed, 200, 'extension origin CORS');
+  expectStatus(allowed, 200, 'pinned extension origin CORS');
   assert.equal(allowed.headers.get('access-control-allow-origin'), extensionOrigin);
   assert.notEqual(allowed.headers.get('access-control-allow-origin'), '*');
 
@@ -487,16 +502,18 @@ test('CORS accepts installed Chrome extension origins and rejects malformed ones
       'Access-Control-Request-Headers': 'authorization,content-type',
     },
   });
-  expectStatus(preflight, 204, 'extension origin preflight');
+  expectStatus(preflight, 204, 'pinned extension origin preflight');
   assert.equal(preflight.headers.get('access-control-allow-origin'), extensionOrigin);
 
   for (const origin of [
+    `chrome-extension://${'a'.repeat(32)}`,
+    `chrome-extension://${'b'.repeat(32)}`,
     `chrome-extension://${'a'.repeat(31)}`,
     `chrome-extension://${'z'.repeat(32)}`,
-    `chrome-extension://${'a'.repeat(32)}/extra`,
+    `${extensionOrigin}/extra`,
   ]) {
     const blocked = await request('GET', '/health', { headers: { Origin: origin } });
-    expectStatus(blocked, 403, `bad extension origin ${origin}`);
+    expectStatus(blocked, 403, `unexpected extension origin ${origin}`);
   }
 });
 
@@ -515,6 +532,7 @@ test('dev auth returns 404 in production and when DEV_AUTH_ENABLED is false', as
   const prod = await runProbe(['dev-login', uniqueEmail('probe-disabled')], {
     NODE_ENV: 'production',
     DEV_AUTH_ENABLED: 'true',
+    ALLOW_INSECURE_PRODUCTION_MOCK_PAYMENTS: 'true',
   });
   assert.equal(prod.code, 0, prod.stderr);
   assert.equal(prod.json.healthStatus, 200);
@@ -569,6 +587,36 @@ test('live payments without keys fail config clearly and create-order fails with
     env.razorpay.keyId = saved.keyId;
     env.razorpay.keySecret = saved.keySecret;
   }
+});
+
+test('production refuses mock payments unless the explicit unsafe override is set, and live requires a webhook secret', async () => {
+  const refused = await runProbe(['env'], {
+    NODE_ENV: 'production',
+    PAYMENTS_MODE: 'mock',
+    ALLOW_INSECURE_PRODUCTION_MOCK_PAYMENTS: 'false',
+  });
+  assert.notEqual(refused.code, 0, 'production mock payments must not start by default');
+  assert.match(refused.stderr, /PAYMENTS_MODE must be "live" in production/);
+  assert.ok(!refused.stderr.includes('undefined'), 'startup failure leaked an undefined value');
+
+  const overridden = await runProbe(['env'], {
+    NODE_ENV: 'production',
+    PAYMENTS_MODE: 'mock',
+    ALLOW_INSECURE_PRODUCTION_MOCK_PAYMENTS: 'true',
+  });
+  assert.equal(overridden.code, 0, overridden.stderr);
+  assert.equal(overridden.json.paymentsMode, 'mock');
+
+  const liveWithoutWebhook = await runProbe(['env'], {
+    NODE_ENV: 'production',
+    PAYMENTS_MODE: 'live',
+    RAZORPAY_KEY_ID: 'rzp_live_qa_placeholder_key',
+    RAZORPAY_KEY_SECRET: 'qa-placeholder-key-secret-value',
+    RAZORPAY_WEBHOOK_SECRET: ' ',
+  });
+  assert.notEqual(liveWithoutWebhook.code, 0, 'live mode without a webhook secret must not start');
+  assert.match(liveWithoutWebhook.stderr, /PAYMENTS_MODE=live requires RAZORPAY_WEBHOOK_SECRET/);
+  assert.ok(!liveWithoutWebhook.stderr.includes('qa-placeholder-key-secret-value'));
 });
 
 test('Google endpoint rejects missing and invalid ID tokens and unverified emails', async () => {
@@ -633,6 +681,103 @@ test('Google endpoint rejects missing and invalid ID tokens and unverified email
     () => googleAuthService.verifyIdToken(123),
     (error) => error.code === 'INVALID_GOOGLE_TOKEN' && error.status === 400
   );
+});
+
+test('Google code exchange accepts only the pinned extension and configured website redirect URIs', async () => {
+  const originalExchange = googleAuthService.exchangeCode;
+  const calls = [];
+  googleAuthService.exchangeCode = async ({ code, redirectUri, codeVerifier }) => {
+    calls.push({ code, redirectUri, codeVerifier });
+    return {
+      payload: {
+        sub: `qa-google-redirect-${runId}`,
+        email: uniqueEmail('redirect'),
+        email_verified: true,
+        name: 'QA Redirect',
+      },
+      tokens: {},
+    };
+  };
+  try {
+    assert.equal(env.google.extensionRedirectUri, 'https://plhfdejgildalnehgcmpiaoajooedgpc.chromiumapp.org/');
+    assert.ok(env.google.allowedRedirectUris.includes(env.google.extensionRedirectUri));
+    assert.ok(env.google.allowedRedirectUris.includes(env.google.redirectUri));
+
+    for (const redirectUri of [
+      'https://evil.example/oauth/callback',
+      'http://localhost:3000/oauth/callback',
+      'http://127.0.0.1:3000/oauth/callback',
+      'https://plhfdejgildalnehgcmpiaoajooedgpc.chromiumapp.org/extra',
+      'https://plhfdejgildalnehgcmpiaoajooedgpc.chromiumapp.org',
+      'not-a-url',
+    ]) {
+      const res = await request('POST', '/auth/google/code', {
+        body: { code: 'qa-code', redirectUri, codeVerifier: 'qa-verifier' },
+      });
+      expectError(res, 400, 'INVALID_REDIRECT_URI', `blocked redirect ${redirectUri}`);
+      assertNoStack(res, `blocked redirect ${redirectUri}`);
+    }
+    assert.equal(calls.length, 0, 'blocked redirects must not reach Google');
+
+    const extension = await request('POST', '/auth/google/code', {
+      body: {
+        code: 'qa-code',
+        redirectUri: env.google.extensionRedirectUri,
+        codeVerifier: 'qa-verifier',
+      },
+    });
+    expectStatus(extension, 200, 'pinned extension redirect');
+    assert.ok(extension.json.token, 'extension redirect token missing');
+    trackUser(extension.json.user, extension.json.user.email);
+
+    const website = await request('POST', '/auth/google/code', {
+      body: {
+        code: 'qa-code',
+        redirectUri: env.google.redirectUri,
+        codeVerifier: 'qa-verifier',
+      },
+    });
+    expectStatus(website, 200, 'configured website redirect');
+
+    assert.deepEqual(calls.map((call) => call.redirectUri), [
+      env.google.extensionRedirectUri,
+      env.google.redirectUri,
+    ]);
+    assert.ok(calls.every((call) => call.codeVerifier === 'qa-verifier'), 'PKCE verifier must be forwarded');
+  } finally {
+    googleAuthService.exchangeCode = originalExchange;
+  }
+});
+
+test('production OAuth redirect allowlist rejects http, localhost and 127.0.0.1 even when configured', async () => {
+  for (const insecure of [
+    'http://localhost:3000/oauth/callback',
+    'http://127.0.0.1:3000/oauth/callback',
+  ]) {
+    const probe = await runProbe(['redirects'], {
+      NODE_ENV: 'production',
+      ALLOW_INSECURE_PRODUCTION_MOCK_PAYMENTS: 'true',
+      GOOGLE_REDIRECT_URI: insecure,
+    });
+    assert.equal(probe.code, 0, probe.stderr);
+    assert.equal(probe.json.websiteRedirectUri, insecure);
+    assert.equal(probe.json.checks[insecure], false, `${insecure} must be rejected in production`);
+    assert.equal(
+      probe.json.checks['https://plhfdejgildalnehgcmpiaoajooedgpc.chromiumapp.org/'],
+      true,
+      'the pinned extension redirect must remain valid in production'
+    );
+    assert.equal(
+      probe.json.checks['https://evil.example/oauth/callback'],
+      false,
+      'unknown production redirect hosts must be rejected'
+    );
+    assert.equal(
+      probe.json.checks[`${probe.json.extensionRedirectUri}extra`],
+      false,
+      'non-exact redirect matches must be rejected'
+    );
+  }
 });
 
 test('JWT: valid token works; missing, malformed, tampered, expired, wrong-secret and alg-none are 401', async () => {
@@ -1085,25 +1230,28 @@ test('referrals: inactive, expired and revoked invites cannot be applied', async
 
   const deactivate = await adminRequest('PATCH', `/admin/referrals/${revokedId}`, { body: { active: false } });
   expectStatus(deactivate, 200, 'deactivate granted invite');
+  assert.equal(deactivate.json.revokedUsers, 1, 'deactivation must revoke the linked referral grant');
   const afterDeactivate = await request('POST', '/referral/validate', { body: { code: revokedCode } });
   expectStatus(afterDeactivate, 200, 'validate deactivated invite');
   assert.equal(afterDeactivate.json.valid, false);
 
   const fMe = await request('GET', '/auth/me', { token: F.token });
-  expectStatus(fMe, 200, 'F keeps Pro after deactivation');
-  assert.equal(fMe.json.user.plan, 'pro');
+  expectStatus(fMe, 200, 'F after deactivation');
+  assert.equal(fMe.json.user.plan, 'free');
+  assert.equal(fMe.json.user.planSource, 'none');
 
   const del = await adminRequest('DELETE', `/admin/referrals/${revokedId}`);
   expectStatus(del, 200, 'delete granted invite');
   assert.ok(del.json.auditId);
+  assert.equal(del.json.revokedUsers, 0, 'already revoked users must not be revoked twice');
   state.referrals.delete(String(revokedId));
 
   const afterDelete = await request('POST', '/referral/validate', { body: { code: revokedCode } });
   expectStatus(afterDelete, 200, 'validate deleted invite');
   assert.equal(afterDelete.json.valid, false);
   const fAfterDelete = await request('GET', '/auth/me', { token: F.token });
-  expectStatus(fAfterDelete, 200, 'F keeps Pro after invite deletion');
-  assert.equal(fAfterDelete.json.user.plan, 'pro');
+  expectStatus(fAfterDelete, 200, 'F after invite deletion');
+  assert.equal(fAfterDelete.json.user.plan, 'free');
 });
 
 test('referral signup path applies a personal code and invalid signup referrals do not create users', async () => {
@@ -1377,6 +1525,7 @@ test('payments: checkout URLs honor forwarded proto and the checkout page is sta
   assert.equal(page.headers.get('cache-control'), 'no-store');
   const csp = page.headers.get('content-security-policy') || '';
   assert.match(csp, /default-src 'none'/);
+  assert.match(csp, /frame-ancestors 'none'/);
   assert.match(csp, /checkout\.razorpay\.com/);
   assert.match(csp, /connect-src 'self'/);
   assert.ok(page.text.includes('/api/payments/order/'), 'checkout page must fetch the public order summary');
@@ -1399,6 +1548,7 @@ test('payments: public order summary is PII-free and unknown orders are 404', as
   const orderId = [...state.orders][0];
   const res = await request('GET', `/payments/order/${encodeURIComponent(orderId)}`);
   expectStatus(res, 200, 'public order');
+  assert.equal(res.headers.get('cache-control'), 'no-store');
   assert.equal(res.json.orderId, orderId);
   assert.equal(res.json.plan, 'pro');
   assert.equal(res.json.planLabel, 'Pro');
@@ -1455,6 +1605,7 @@ test('payments: status/history are per-user and mock-pay only settles the owner 
   const N = await loginExisting(uniqueEmailFor('nora'));
   const status = await request('GET', `/payments/status?orderId=${encodeURIComponent(orderId)}`, { token: N.token });
   expectStatus(status, 200, 'own payment status');
+  assert.equal(status.headers.get('cache-control'), 'no-store');
   assert.equal(status.json.status, 'created');
 
   const foreign = await request('GET', `/payments/status?orderId=${encodeURIComponent(orderId)}`, { token: A.token });
@@ -1761,7 +1912,26 @@ test('payments: webhook verifies HMAC, rejects mismatches and settles idempotent
   assert.equal(me.json.user.planExpiresAt, null);
 });
 
-test('payments: refund webhook updates financial state without revoking lifetime Pro', async () => {
+function refundEvent(paymentId, orderId, overrides = {}) {
+  return {
+    event: 'payment.refunded',
+    payload: {
+      refund: {
+        entity: {
+          id: `rfnd_${runId}_${crypto.randomBytes(3).toString('hex')}`,
+          payment_id: paymentId,
+          ...(orderId ? { order_id: orderId } : {}),
+          amount: 49900,
+          currency: 'INR',
+          status: 'processed',
+          ...overrides,
+        },
+      },
+    },
+  };
+}
+
+test('payments: refund webhook resolves by payment id, revokes a sole purchase, and is idempotent', async () => {
   const Y = await devLogin('yara', 'QA Yara');
   const created = await request('POST', '/payments/create-order', { token: Y.token, body: { plan: 'pro' } });
   expectStatus(created, 200, 'refund order create');
@@ -1773,30 +1943,117 @@ test('payments: refund webhook updates financial state without revoking lifetime
   const payment = await Payment.findOne({ orderId }).lean();
   assert.ok(payment, 'refund precondition payment missing');
 
-  const event = {
-    event: 'payment.refunded',
-    payload: {
-      refund: {
-        entity: {
-          id: `rfnd_qa_${runId}`,
-          payment_id: payment.paymentId,
-          order_id: orderId,
-          amount: 49900,
-          currency: 'INR',
-          status: 'processed',
-        },
-      },
-    },
-  };
+  const event = refundEvent(payment.paymentId, null);
   const res = await webhook(event);
   expectStatus(res, 200, 'refund webhook');
+  assert.equal(res.json.refunded, true);
+  assert.equal(res.json.revoked, true, 'a refunded sole purchase must revoke Pro');
   const order = await Order.findOne({ orderId }).lean();
   const refundedPayment = await Payment.findOne({ orderId }).lean();
   assert.equal(order.status, 'refunded');
   assert.equal(refundedPayment.status, 'refunded');
+
   const me = await request('GET', '/auth/me', { token: Y.token });
   expectStatus(me, 200, 'Y after refund');
+  assert.equal(me.json.user.plan, 'free');
+  assert.equal(me.json.user.planSource, 'none');
+  assert.equal(me.json.user.planLabel, 'Free');
+  assert.equal(me.json.user.planExpiresAt, null);
+  assert.equal(me.json.plan.lifetime, false);
+
+  const duplicate = await webhook(event);
+  expectStatus(duplicate, 200, 'duplicate refund webhook');
+  assert.equal(duplicate.json.refunded, true);
+  assert.equal(await Order.countDocuments({ orderId }), 1);
+  assert.equal(await Payment.countDocuments({ orderId }), 1);
+  const afterDuplicate = await User.findById(Y.user.id).lean();
+  assert.equal(afterDuplicate.plan, 'free');
+  assert.equal(afterDuplicate.planSource, 'none');
+
+  const audit = await AuditLog.findOne({
+    action: 'payment.refund.revoke',
+    targetId: String(Y.user.id),
+  }).lean();
+  assert.ok(audit, 'refund revocation audit entry missing');
+  assert.equal(audit.metadata.orderId, orderId);
+});
+
+test('payments: refund keeps Pro when another paid payment remains', async () => {
+  const U = await devLogin('umar', 'QA Umar');
+  const first = await request('POST', '/payments/create-order', { token: U.token, body: { plan: 'pro' } });
+  expectStatus(first, 200, 'multi-payment first order');
+  const firstOrderId = first.json.orderId;
+  trackOrder(firstOrderId);
+  const firstPay = await request('POST', '/payments/mock-pay', {
+    token: U.token,
+    body: { orderId: firstOrderId },
+  });
+  expectStatus(firstPay, 200, 'multi-payment first mock-pay');
+
+  const second = await request('POST', '/payments/create-order', { token: U.token, body: { plan: 'pro' } });
+  expectStatus(second, 200, 'multi-payment second order');
+  const secondOrderId = second.json.orderId;
+  trackOrder(secondOrderId);
+  const secondPay = await request('POST', '/payments/mock-pay', {
+    token: U.token,
+    body: { orderId: secondOrderId },
+  });
+  expectStatus(secondPay, 200, 'multi-payment second mock-pay');
+
+  const firstPayment = await Payment.findOne({ orderId: firstOrderId }).lean();
+  const res = await webhook(refundEvent(firstPayment.paymentId, null));
+  expectStatus(res, 200, 'multi-payment refund');
+  assert.equal(res.json.revoked, false);
+  const me = await request('GET', '/auth/me', { token: U.token });
+  expectStatus(me, 200, 'U after partial refund');
   assert.equal(me.json.user.plan, 'pro');
+  assert.equal(me.json.user.planSource, 'purchase');
+  assert.equal((await Order.findOne({ orderId: firstOrderId }).lean()).status, 'refunded');
+  assert.equal((await Order.findOne({ orderId: secondOrderId }).lean()).status, 'paid');
+});
+
+test('payments: refund leaves non-purchase referral/admin entitlements intact', async () => {
+  const V = await devLogin('vera', 'QA Vera');
+  const created = await request('POST', '/payments/create-order', { token: V.token, body: { plan: 'pro' } });
+  expectStatus(created, 200, 'non-purchase refund order');
+  const orderId = created.json.orderId;
+  trackOrder(orderId);
+  await request('POST', '/payments/mock-pay', { token: V.token, body: { orderId } });
+  const payment = await Payment.findOne({ orderId }).lean();
+
+  const grant = await adminRequest('PATCH', `/admin/users/${V.user.id}`, { body: { plan: 'pro' } });
+  expectStatus(grant, 200, 'admin re-grant before refund');
+  assert.equal(grant.json.user.planSource, 'admin');
+
+  const res = await webhook(refundEvent(payment.paymentId, null));
+  expectStatus(res, 200, 'non-purchase refund webhook');
+  assert.equal(res.json.revoked, false);
+  const me = await request('GET', '/auth/me', { token: V.token });
+  expectStatus(me, 200, 'V after non-purchase refund');
+  assert.equal(me.json.user.plan, 'pro');
+  assert.equal(me.json.user.planSource, 'admin');
+});
+
+test('payments: out-of-order refund blocks a later capture from granting Pro', async () => {
+  const W = await devLogin('walt', 'QA Walt');
+  const created = await request('POST', '/payments/create-order', { token: W.token, body: { plan: 'pro' } });
+  expectStatus(created, 200, 'out-of-order refund order');
+  const orderId = created.json.orderId;
+  trackOrder(orderId);
+  const paymentId = `pay_qa_${runId}_refund_first`;
+
+  const refund = await webhook(refundEvent(paymentId, orderId));
+  expectStatus(refund, 200, 'refund before capture');
+  assert.equal((await Order.findOne({ orderId }).lean()).status, 'refunded');
+  assert.equal((await Payment.findOne({ orderId }).lean()).status, 'refunded');
+
+  const captured = await webhook(webhookEvent(orderId, paymentId, W.user.id));
+  expectStatus(captured, 200, 'capture after refund');
+  assert.equal(captured.json.ignored, true);
+  assert.equal(captured.json.reason, 'refunded');
+  const me = await request('GET', '/auth/me', { token: W.token });
+  expectStatus(me, 200, 'W after out-of-order refund');
+  assert.equal(me.json.user.plan, 'free');
 });
 
 test('payments: mock-pay is 404 in live mode; payments can be disabled', async () => {
@@ -1918,6 +2175,25 @@ test('bug reports: require auth, validate input, persist and appear in the admin
   assert.equal(stored.status, 'open');
   assert.equal(stored.adminNote, '');
 
+  const hostile = await request('POST', '/bug-reports', {
+    token: A.token,
+    body: {
+      description: `QA hostile metadata ${runId}: the page rendered an unexpected element.`,
+      appVersion: '1.4.0<b>\u0000',
+      platform: 'Chrome <script>alert(1)</script> 140\u0001 / Windows',
+      source: 'extension',
+    },
+  });
+  expectStatus(hostile, 200, 'sanitized bug metadata');
+  state.bugReports.add(String(hostile.json.id));
+  const hostileStored = await BugReport.findById(hostile.json.id).lean();
+  assert.equal(hostileStored.appVersion, '1.4.0b');
+  assert.equal(hostileStored.platform, 'Chrome scriptalert(1)/script 140 / Windows');
+  assert.ok(!/[<>]/.test(hostileStored.appVersion), 'appVersion retained angle brackets');
+  assert.ok(!/[<>]/.test(hostileStored.platform), 'platform retained angle brackets');
+  assert.ok(!/[\u0000-\u001F\u007F-\u009F]/.test(hostileStored.platform), 'platform retained control characters');
+  assert.equal(bugReportController._test.sanitizeMetadataText('a\u0000<b>c'), 'abc');
+
   const missingAdmin = await request('GET', '/admin/bug-reports');
   expectError(missingAdmin, 401, 'ADMIN_AUTH_REQUIRED', 'bug report admin list without key');
 
@@ -2000,6 +2276,22 @@ test('admin: user list supports search, filters, pagination and caps limits', as
   const capped = await adminRequest('GET', '/admin/users?limit=1000');
   expectStatus(capped, 200, 'admin limit cap');
   assert.equal(capped.json.limit, 100);
+});
+
+test('pagination caps page and offset instead of accepting unbounded skips', async () => {
+  assert.equal(MAX_PAGE, 10000);
+  const capped = parsePagination({ page: '999999999', limit: '25' });
+  assert.equal(capped.page, MAX_PAGE);
+  assert.equal(capped.limit, 25);
+  assert.equal(capped.skip, (MAX_PAGE - 1) * 25);
+  assert.equal(parsePagination({ page: '-7', limit: '0' }).page, 1);
+  assert.equal(parsePagination({ page: 'not-a-number' }).page, 1);
+
+  const res = await adminRequest('GET', '/admin/users?page=999999999&limit=10');
+  expectStatus(res, 200, 'huge page request');
+  assert.equal(res.json.page, MAX_PAGE);
+  assert.equal(res.json.skip, undefined);
+  assert.ok(Array.isArray(res.json.users));
 });
 
 test('admin: user detail exposes note and recent payments/orders; updates are audited', async () => {
@@ -2342,7 +2634,10 @@ test('security: error handler hides stacks and sanitizes logs and messages', asy
 });
 
 test('security: auth and referral rate limits return 429 in production', async () => {
-  const probe = await runProbe(['rate-limits'], { NODE_ENV: 'production' });
+  const probe = await runProbe(['rate-limits'], {
+    NODE_ENV: 'production',
+    ALLOW_INSECURE_PRODUCTION_MOCK_PAYMENTS: 'true',
+  });
   assert.equal(probe.code, 0, probe.stderr);
   assert.ok(probe.json, 'rate-limit probe produced no JSON');
   assert.equal(probe.json.auth.length, 31);

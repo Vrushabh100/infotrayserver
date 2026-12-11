@@ -6,6 +6,7 @@ const settingsService = require('../services/settingsService');
 const razorpayService = require('../services/razorpayService');
 const paymentService = require('../services/paymentService');
 const planService = require('../services/planService');
+const auditService = require('../services/auditService');
 const { ApiError, errorPayload } = require('../utils/errors');
 const { sanitizeErrorForLog } = require('../middlewares/errorHandler');
 const { PLAN_LABELS } = require('../utils/entitlements');
@@ -141,6 +142,7 @@ module.exports.getOrder = async (req, res, next) => {
     if (order.mode === 'live' && env.paymentsMode === 'live' && env.razorpay.keyId) {
       summary.keyId = env.razorpay.keyId;
     }
+    res.set('Cache-Control', 'no-store');
     return res.json(summary);
   } catch (error) {
     return next(error);
@@ -153,7 +155,7 @@ module.exports.checkoutPage = async (req, res, next) => {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',
       'Content-Security-Policy':
-        "default-src 'none'; script-src 'unsafe-inline' https://checkout.razorpay.com https://api.razorpay.com https://*.razorpay.com; style-src 'unsafe-inline'; img-src 'self' data: https://*.razorpay.com; connect-src 'self' https://api.razorpay.com https://checkout.razorpay.com https://lumberjack.razorpay.com https://*.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com https://*.razorpay.com; base-uri 'none'; form-action 'none'",
+        "default-src 'none'; script-src 'unsafe-inline' https://checkout.razorpay.com https://api.razorpay.com https://*.razorpay.com; style-src 'unsafe-inline'; img-src 'self' data: https://*.razorpay.com; connect-src 'self' https://api.razorpay.com https://checkout.razorpay.com https://lumberjack.razorpay.com https://*.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com https://*.razorpay.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     });
     return res.status(200).send(CHECKOUT_HTML);
   } catch (error) {
@@ -298,6 +300,9 @@ module.exports.webhook = async (req, res, next) => {
       if (order.mode !== env.paymentsMode) {
         return res.json({ ok: true, ignored: true, reason: 'mode-mismatch' });
       }
+      if (order.status === 'refunded') {
+        return res.json({ ok: true, ignored: true, reason: 'refunded' });
+      }
       if (!notes || notes.product !== 'infotray') {
         throw new ApiError('PAYMENT_MISMATCH', 'Payment does not belong to Infotray.', 400);
       }
@@ -334,15 +339,44 @@ module.exports.webhook = async (req, res, next) => {
     if (/refund|chargeback|dispute/i.test(eventName)) {
       const entity =
         (event.payload && event.payload.refund && event.payload.refund.entity) ||
+        (event.payload && event.payload.dispute && event.payload.dispute.entity) ||
         (event.payload && event.payload.payment && event.payload.payment.entity) ||
         null;
-      if (entity && entity.order_id) {
-        const order = await Order.findOne({ orderId: entity.order_id });
-        if (order && order.mode === env.paymentsMode) {
-          await paymentService.markOrderRefunded(order, entity.payment_id || entity.id || null, entity, 'webhook');
-        }
+      if (!entity) return res.json({ ok: true, ignored: true });
+
+      const target = await paymentService.resolveRefundTarget(entity);
+      if (!target.order || target.order.mode !== env.paymentsMode) {
+        return res.json({ ok: true, ignored: true, reason: 'unknown-order' });
       }
-      return res.json({ ok: true });
+
+      const result = await paymentService.markOrderRefunded(
+        target.order,
+        target.paymentId,
+        entity,
+        'webhook'
+      );
+      if (result.revoked) {
+        await auditService
+          .record(req, {
+            actor: 'webhook',
+            action: 'payment.refund.revoke',
+            targetType: 'user',
+            targetId: result.revoked.userId,
+            metadata: {
+              orderId: target.order.orderId,
+              paymentId: target.paymentId || null,
+              plan: 'free',
+            },
+          })
+          .catch((error) =>
+            console.error('[payments] refund revocation audit failed', sanitizeErrorForLog(error && error.message))
+          );
+      }
+      return res.json({
+        ok: true,
+        refunded: Boolean(result.refunded),
+        revoked: Boolean(result.revoked),
+      });
     }
 
     return res.json({ ok: true, ignored: true });
@@ -358,6 +392,7 @@ module.exports.status = async (req, res, next) => {
       throw new ApiError('VALIDATION_ERROR', 'orderId is required', 400);
     }
     const result = await paymentService.orderPaymentStatus(orderId.trim(), req.user._id);
+    res.set('Cache-Control', 'no-store');
     return res.json({
       status: result.status,
       plan: planService.planIdForUser(req.user),

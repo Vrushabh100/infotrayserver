@@ -215,6 +215,9 @@ module.exports.googleCodeLogin = async (req, res, next) => {
     if (!code || !redirectUri) {
       return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'code and redirectUri are required' } });
     }
+    if (!env.isGoogleRedirectAllowed(redirectUri)) {
+      throw new ApiError('INVALID_REDIRECT_URI', 'redirectUri is not allowed for this OAuth client.', 400);
+    }
     const { payload } = await googleAuthService.exchangeCode({ code, redirectUri, codeVerifier });
     const result = await loginFromVerifiedPayload(payload, {
       referralCode,

@@ -5,16 +5,23 @@ const { parsePagination } = require('../utils/validation');
 const BUG_REPORT_SOURCES = ['extension', 'website', 'other'];
 const BUG_REPORT_STATUSES = ['open', 'reviewing', 'resolved', 'closed'];
 
+function sanitizeMetadataText(value) {
+  return String(value)
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, '')
+    .replace(/[<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function optionalText(value, field, maxLength) {
   if (value === undefined || value === null) return '';
   if (typeof value !== 'string') {
     throw new ApiError('VALIDATION_ERROR', `${field} must be a string`, 400);
   }
-  const text = value.trim();
-  if (text.length > maxLength) {
+  if (value.length > maxLength) {
     throw new ApiError('VALIDATION_ERROR', `${field} is too long`, 400);
   }
-  return text;
+  return sanitizeMetadataText(value).slice(0, maxLength);
 }
 
 function pageMeta(page, limit, total) {
@@ -114,4 +121,5 @@ module.exports._test = {
   BUG_REPORT_SOURCES,
   BUG_REPORT_STATUSES,
   reportObject,
+  sanitizeMetadataText,
 };

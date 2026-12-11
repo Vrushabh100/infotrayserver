@@ -12,7 +12,7 @@ const cors = require('cors');
 const helmet = require('helmet');
 const env = require('./src/config/env');
 const { ensureDb, connectDB, closeDB } = require('./src/db');
-const { apiLimiter, adminLimiter } = require('./src/middlewares/rateLimiter');
+const { apiLimiter, adminLimiter, webhookLimiter } = require('./src/middlewares/rateLimiter');
 const adminAuth = require('./src/middlewares/adminAuth');
 const adminController = require('./src/controllers/adminController');
 const paymentController = require('./src/controllers/paymentController');
@@ -97,6 +97,7 @@ app.get('/', (req, res) => {
 // Must be registered BEFORE express.json(): Razorpay signs the exact raw bytes.
 app.post(
   '/api/payments/webhook',
+  webhookLimiter,
   express.raw({ type: '*/*', limit: '1mb' }),
   ensureDb,
   wrapAsync(paymentController.webhook)

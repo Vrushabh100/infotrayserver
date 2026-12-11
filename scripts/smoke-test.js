@@ -112,7 +112,7 @@ async function request(method, apiPath, options = {}) {
   }
   const code = json && json.error && json.error.code ? ` code=${json.error.code}` : '';
   console.log(`${method} ${apiPath} -> ${response.status}${code}`);
-  return { status: response.status, json, text };
+  return { status: response.status, json, text, headers: response.headers };
 }
 
 async function test(name, fn) {
@@ -189,9 +189,14 @@ async function main() {
     expect(res.json && res.json.service === 'infotray-server', 'wrong service name');
   });
 
-  await test('CORS accepts the website and rejects unknown origins', async () => {
+  await test('CORS accepts the website and pinned extension origin, rejects unknown origins', async () => {
     const allowed = await request('GET', '/health', { headers: { Origin: env.websiteUrl } });
     expect(allowed.status === 200, `allowed origin expected 200, got ${allowed.status}`);
+    const extension = await request('GET', '/health', { headers: { Origin: env.extensionOrigin } });
+    expect(extension.status === 200, `pinned extension origin expected 200, got ${extension.status}`);
+    const otherExtension = `chrome-extension://${'a'.repeat(32)}`;
+    const extensionBlocked = await request('GET', '/health', { headers: { Origin: otherExtension } });
+    expect(extensionBlocked.status === 403, `unpinned extension expected 403, got ${extensionBlocked.status}`);
     const blocked = await request('GET', '/health', { headers: { Origin: 'https://evil.example' } });
     expect(blocked.status === 403, `blocked origin expected 403, got ${blocked.status}`);
     expect(blocked.json.error.code === 'CORS_FORBIDDEN', 'wrong CORS error code');
@@ -444,9 +449,19 @@ async function main() {
     createdOrderIds.add(orderIdB);
   });
 
-  await test('public order summary is PII-free', async () => {
+  await test('checkout page is no-store and cannot be framed', async () => {
+    const res = await request('GET', `/payments/checkout?orderId=${encodeURIComponent(orderIdB)}`);
+    expect(res.status === 200, `checkout expected 200, got ${res.status}`);
+    expect(res.headers.get('cache-control') === 'no-store', 'checkout must not be cached');
+    const csp = res.headers.get('content-security-policy') || '';
+    expect(csp.includes("frame-ancestors 'none'"), 'checkout CSP must forbid framing');
+    expect(res.text.includes('/api/payments/order/'), 'checkout must fetch the public order summary');
+  });
+
+  await test('public order summary is PII-free and non-cacheable', async () => {
     const res = await request('GET', `/payments/order/${encodeURIComponent(orderIdB)}`);
     expect(res.status === 200, `expected 200, got ${res.status}`);
+    expect(res.headers.get('cache-control') === 'no-store', 'public order must not be cached');
     expect(res.json.orderId === orderIdB, 'order id mismatch');
     expect(res.json.plan === 'pro' && res.json.planLabel === 'Pro', 'order plan labels wrong');
     expect(!Object.prototype.hasOwnProperty.call(res.json, 'user'), 'public order leaked a user field');

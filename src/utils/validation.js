@@ -110,10 +110,12 @@ function sanitizeRequestInput(req) {
   }
 }
 
+const MAX_PAGE = 10000;
+
 function parsePagination(query, options = {}) {
   const defaultLimit = options.defaultLimit || 25;
   const maxLimit = options.maxLimit || 100;
-  const page = Math.max(1, Number.parseInt(query && query.page, 10) || 1);
+  const page = Math.min(MAX_PAGE, Math.max(1, Number.parseInt(query && query.page, 10) || 1));
   const limit = Math.min(maxLimit, Math.max(1, Number.parseInt(query && query.limit, 10) || defaultLimit));
   return { page, limit, skip: (page - 1) * limit };
 }
@@ -159,6 +161,7 @@ module.exports = {
   escapeRegex,
   sanitizeObject,
   sanitizeRequestInput,
+  MAX_PAGE,
   parsePagination,
   parseDate,
   isHttpUrl,

@@ -26,6 +26,7 @@ function setAdminPlan(user, plan) {
     user.plan = 'free';
     user.planLabel = 'Free';
     user.planSource = 'none';
+    user.planGrantedBy = null;
     user.planSince = null;
     user.planExpiresAt = null;
     return;
@@ -43,6 +44,7 @@ function normalizeUserPlan(user) {
     user.plan = 'free';
     user.planLabel = 'Free';
     user.planSource = 'none';
+    user.planGrantedBy = null;
     user.planSince = null;
     user.planExpiresAt = null;
     return;
